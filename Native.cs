@@ -1,0 +1,69 @@
+using System.Runtime.InteropServices;
+using System.Text;
+
+namespace KeyboardCapture;
+
+internal static class Native
+{
+    internal const int LowLevelKeyboard = 13;
+    internal const int ClipboardUpdate = 0x031D;
+    internal const uint Foreground = 0x0003;
+    internal const uint NameChange = 0x800C;
+
+    internal delegate nint KeyboardCallback(int code, nint message, nint data);
+    internal delegate void WindowCallback(nint hook, uint kind, nint window,
+        int objectId, int childId, uint thread, uint time);
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct KeyboardData
+    {
+        internal uint VirtualKey;
+        internal uint ScanCode;
+        internal uint Flags;
+        internal uint Time;
+        internal nuint ExtraInfo;
+    }
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
+    internal static extern nint SetWindowsHookEx(int id, KeyboardCallback callback, nint module, uint thread);
+
+    [DllImport("user32.dll")]
+    internal static extern bool UnhookWindowsHookEx(nint hook);
+
+    [DllImport("user32.dll")]
+    internal static extern nint CallNextHookEx(nint hook, int code, nint message, nint data);
+
+    [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW", CharSet = CharSet.Unicode)]
+    internal static extern nint GetModuleHandle(string? name);
+
+    [DllImport("user32.dll")]
+    internal static extern short GetAsyncKeyState(int key);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern nint SetWinEventHook(uint first, uint last, nint module,
+        WindowCallback callback, uint process, uint thread, uint flags);
+
+    [DllImport("user32.dll")]
+    internal static extern bool UnhookWinEvent(nint hook);
+
+    [DllImport("user32.dll")]
+    internal static extern nint GetForegroundWindow();
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int GetWindowText(nint window, StringBuilder title, int capacity);
+
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    internal static extern int GetWindowTextLength(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetWindowThreadProcessId(nint window, out uint processId);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern bool AddClipboardFormatListener(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern bool RemoveClipboardFormatListener(nint window);
+
+    [DllImport("user32.dll")]
+    internal static extern uint GetClipboardSequenceNumber();
+}
