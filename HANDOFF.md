@@ -56,13 +56,17 @@ generator will receive those events and the OBS media as separate inputs.
   has been copied yet. Repeated pastes can refer to the same snapshot. Treat the
   matching text as what was available to paste. The destination app decides
   what actually gets inserted.
-- To align the streams, make five irregular Space taps near the beginning
+- To align the streams, make a series of irregular Space taps near the beginning
   after both recordings are running. Stay quiet around the marker. A rhythm
   like tap-tap, pause, tap, longer pause, tap-tap is easy to distinguish.
-  Use five distinct key-downs from the log, excluding auto-repeats.
+  Click **Record Sync Taps** before each sequence and **Stop Sync Taps** after
+  it. Switching away from the recorder also closes the sequence. Read the
+  Space `key_down` timestamps between the matching `sync_start` and `sync_end`
+  lines. Logs without sync markers require locating the distinct Space
+  key-downs in the keyboard stream.
 - In the generator, extract the early microphone audio, initially about
   30 seconds, and detect candidate sharp onsets. Match the measured gaps
-  between the five key-downs to candidate audio onset times. Score the best
+  between the logged key-downs to candidate audio onset times. Score the best
   match and its separation from alternatives. Show the proposed offset and
   provide a manual fallback for ambiguous matches or inaudible taps. The
   microphone track needs to retain the clicks through any noise suppression.
@@ -72,11 +76,11 @@ generator will receive those events and the OBS media as separate inputs.
   as possible generator tools. They are separate from the recorder build.
 - With a beginning marker only, compute an offset, such as +3.200 seconds
   if a tap at 2.100 seconds in the keyboard timeline lands at 5.300 seconds
-  in the video. With a second five-tap marker near the end of a long recording,
+  in the video. With a second sync marker near the end of a long recording,
   measure relative clock drift and optionally fit
   `video_time = offset + keyboard_time × clock_scale`. Save the chosen
-  correction with the video project. The ending marker and drift correction
-  are deferred until the generator is built and drift can be measured.
+  correction with the video project. The recorder supports marking the
+  ending sequence. Drift correction belongs in the generator.
 - After the manual recorder has been used a few times, consider optional
   OBS-triggered start/stop through a local OBS WebSocket connection. The
   manual recorder can operate offline and needs no OBS integration.

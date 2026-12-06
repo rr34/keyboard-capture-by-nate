@@ -6,5 +6,19 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <VersionPrefix>0.2.0</VersionPrefix>
+    <PublishDir Condition="'$(PublishSingleFile)' == 'true' and '$(PublishDir)' == ''">$(MSBuildProjectDirectory)/publish/</PublishDir>
   </PropertyGroup>
+
+  <Target Name="NamePublishedExecutable"
+          AfterTargets="Publish"
+          DependsOnTargets="InitializeSourceControlInformation"
+          Condition="'$(PublishSingleFile)' == 'true' and '$(PublishedSingleFilePath)' != ''">
+    <PropertyGroup>
+      <GitFilenameSuffix Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('$(SourceRevisionId)', '^[0-9a-fA-F]{7,}$'))">-$(SourceRevisionId.Substring(0, 7))</GitFilenameSuffix>
+      <VersionedExecutable>$(PublishDir)$(AssemblyName)-$(Version)$(GitFilenameSuffix)-$(RuntimeIdentifier).exe</VersionedExecutable>
+    </PropertyGroup>
+    <Move SourceFiles="$(PublishedSingleFilePath)" DestinationFiles="$(VersionedExecutable)" />
+    <Message Text="Published $(VersionedExecutable)" Importance="high" />
+  </Target>
 </Project>
