@@ -23,6 +23,16 @@ internal sealed class RecorderForm : Form
     private readonly SpaceIgnoringButton stop = new() { Text = "Stop", AutoSize = true, Enabled = false };
     private readonly SpaceIgnoringButton recordSync = new() { Text = SyncButtonText, AutoSize = true, Enabled = false };
     private readonly SpaceIgnoringButton setLogFolder = new() { Text = "Set Log Folder", AutoSize = true };
+    private readonly SpaceIgnoringButton startShort = new() { Text = "Start Short", AutoSize = true, Enabled = false };
+    private readonly SpaceIgnoringButton endShort = new() { Text = "End Short", AutoSize = true, Enabled = false };
+    private readonly SpaceIgnoringButton saveShortStart = new() { Text = "Stop Timer Keep Start", AutoSize = true, Enabled = false };
+    private readonly SpaceIgnoringButton discardShort = new() { Text = "Discard Short", AutoSize = true, Enabled = false };
+    private readonly Label shortIndicator = new()
+    {
+        ForeColor = Color.Red, TextAlign = ContentAlignment.MiddleCenter, Size = new(16, 23),
+        Anchor = AnchorStyles.Left, Margin = Padding.Empty
+    };
+    private readonly Label shortStatus = new() { AutoSize = true, Anchor = AnchorStyles.Left };
     private readonly TextBox testInput = new() { Dock = DockStyle.Fill, AccessibleName = "Test typing" };
     private readonly Label status = new() { AutoSize = true, Text = "Ready" };
     private readonly Label syncReminder = new() { AutoSize = true };
@@ -54,6 +64,8 @@ internal sealed class RecorderForm : Form
     private long loggedEvents;
     private int syncSequence;
     private int? syncTapCount;
+    private long? shortStarted;
+    private int shortSequence;
 
     public RecorderForm()
     {
@@ -65,6 +77,9 @@ internal sealed class RecorderForm : Form
         var openFolder = new SpaceIgnoringButton { Text = "Open Log Folder", AutoSize = true };
         var buttons = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         buttons.Controls.AddRange([start, stop, recordSync, openFolder, setLogFolder]);
+
+        var shortControls = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
+        shortControls.Controls.AddRange([startShort, endShort, saveShortStart, discardShort, shortIndicator, shortStatus]);
 
         var clearTestInput = new SpaceIgnoringButton { Text = "Clear Text Box", AutoSize = true };
         var testArea = new TableLayoutPanel { ColumnCount = 3, RowCount = 1, AutoSize = true, Dock = DockStyle.Fill };
@@ -92,18 +107,19 @@ internal sealed class RecorderForm : Form
 
         var layout = new TableLayoutPanel
         {
-            ColumnCount = 1, RowCount = 8, Padding = new Padding(12), Dock = DockStyle.Fill
+            ColumnCount = 1, RowCount = 9, Padding = new Padding(12), Dock = DockStyle.Fill
         };
-        for (int row = 0; row < 7; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+        for (int row = 0; row < 8; row++) layout.RowStyles.Add(new RowStyle(SizeType.AutoSize));
         layout.RowStyles.Add(new RowStyle(SizeType.Percent, 100));
         layout.Controls.Add(buttons, 0, 0);
         layout.Controls.Add(status, 0, 1);
         layout.Controls.Add(syncReminder, 0, 2);
-        layout.Controls.Add(testArea, 0, 3);
-        layout.Controls.Add(currentWindow, 0, 4);
-        layout.Controls.Add(totals, 0, 5);
-        layout.Controls.Add(new Label { Text = $"Most recent {RecentEventLimit} events", AutoSize = true }, 0, 6);
-        layout.Controls.Add(recent, 0, 7);
+        layout.Controls.Add(shortControls, 0, 3);
+        layout.Controls.Add(testArea, 0, 4);
+        layout.Controls.Add(currentWindow, 0, 5);
+        layout.Controls.Add(totals, 0, 6);
+        layout.Controls.Add(new Label { Text = $"Most recent {RecentEventLimit} events", AutoSize = true }, 0, 7);
+        layout.Controls.Add(recent, 0, 8);
         Controls.Add(layout);
 
         keyboardCallback = OnKeyboard;
@@ -111,6 +127,10 @@ internal sealed class RecorderForm : Form
         start.Click += (_, _) => Guard(Arm);
         stop.Click += (_, _) => Guard(() => Finish("Stopped"));
         recordSync.Click += (_, _) => Guard(ToggleSync);
+        startShort.Click += (_, _) => BeginShort();
+        endShort.Click += (_, _) => Guard(EndShort);
+        saveShortStart.Click += (_, _) => Guard(SaveShortStart);
+        discardShort.Click += (_, _) => ClearShort("Short discarded");
         setLogFolder.Click += (_, _) => ChooseLogFolder();
         clearTestInput.Click += (_, _) =>
         {
@@ -198,6 +218,7 @@ internal sealed class RecorderForm : Form
             lastFlush = now;
         }
         status.Text = $"Recording  {Stopwatch.GetElapsedTime(zero, now):hh\\:mm\\:ss}";
+        UpdateShortTimer(now);
         UpdateTotals();
     }
 
@@ -221,6 +242,7 @@ internal sealed class RecorderForm : Form
         presses = releases = repeats = clipboardChanges = focusChanges = titleChanges = 0;
         loggedEvents = 0;
         syncSequence = 0;
+        shortSequence = 0;
         lastWindow = null;
         clipboardSequence = null;
         zero = lastFlush = Stopwatch.GetTimestamp();
@@ -234,7 +256,61 @@ internal sealed class RecorderForm : Form
         status.Text = "Recording  00:00:00";
         syncReminder.Text = "Record the start sync taps sequence.";
         recordSync.Enabled = true;
+        ClearShort("");
         UpdateTotals();
+    }
+
+    private void BeginShort()
+    {
+        long now = Stopwatch.GetTimestamp();
+        shortStarted = now;
+        UpdateShortButtons();
+        UpdateShortTimer(now);
+    }
+
+    private void EndShort()
+    {
+        long ended = Stopwatch.GetTimestamp();
+        DrainKeys();
+        int sequence = ++shortSequence;
+        long? startElapsedUs = shortStarted is { } started ? ElapsedMicroseconds(started) : null;
+        string label = startElapsedUs is null ? $"Short {sequence} look-back saved" : $"Short {sequence} saved";
+        Record(ended, "short_end", label, new { sequence, startElapsedUs });
+        ClearShort(label);
+    }
+
+    private void SaveShortStart()
+    {
+        if (shortStarted is not { } started) return;
+        int sequence = ++shortSequence;
+        string label = $"Short {sequence} start saved";
+        Record(started, "short_start", label, new { sequence });
+        ClearShort(label);
+    }
+
+    private void ClearShort(string label)
+    {
+        shortStarted = null;
+        shortIndicator.Text = "";
+        shortStatus.Text = label;
+        UpdateShortButtons();
+    }
+
+    private void UpdateShortButtons()
+    {
+        bool recording = log is not null;
+        bool active = shortStarted is not null;
+        startShort.Enabled = recording && !active;
+        endShort.Enabled = recording;
+        saveShortStart.Enabled = discardShort.Enabled = recording && active;
+    }
+
+    private void UpdateShortTimer(long now)
+    {
+        if (shortStarted is not { } started) return;
+        TimeSpan elapsed = Stopwatch.GetElapsedTime(started, now);
+        shortStatus.Text = $"Short in progress  {(long)elapsed.TotalMinutes:00}:{elapsed.Seconds:00}";
+        shortIndicator.Text = elapsed.Ticks / (TimeSpan.TicksPerSecond / 2) % 2 == 0 ? "\u25CF" : "";
     }
 
     private void ToggleSync()
@@ -447,9 +523,11 @@ internal sealed class RecorderForm : Form
             new { sequence, text });
     }
 
+    private long ElapsedMicroseconds(long timestamp) => Stopwatch.GetElapsedTime(zero, timestamp).Ticks / 10;
+
     private void Record(long timestamp, string type, string preview, object data)
     {
-        long elapsedUs = Stopwatch.GetElapsedTime(zero, timestamp).Ticks / 10;
+        long elapsedUs = ElapsedMicroseconds(timestamp);
         log!.WriteLine(JsonSerializer.Serialize(new { elapsedUs, type, data }));
         loggedEvents++;
         if (recent.Items.Count == RecentEventLimit) recent.Items.RemoveAt(0);
@@ -496,6 +574,7 @@ internal sealed class RecorderForm : Form
                 long stopped = Stopwatch.GetTimestamp();
                 DateTimeOffset utc = DateTimeOffset.UtcNow;
                 FinishSync(stopped, "recording_stopped");
+                SaveShortStart();
                 Record(stopped, "session_end", "Recording stopped",
                     new { utc, keysDown = heldKeys.Count, clipboardPending = clipboardPending is not null });
                 UpdateTotals();
@@ -525,6 +604,7 @@ internal sealed class RecorderForm : Form
         setLogFolder.Enabled = true;
         var writer = log;
         log = null;
+        ClearShort(shortStarted is null ? shortStatus.Text : "");
         writer?.Dispose();
     }
 

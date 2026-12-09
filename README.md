@@ -5,6 +5,23 @@ and stops manually. It tracks keyboard input, foreground window titles and
 plain-text clipboard snapshots. The dashboard shows session totals and the 150
 most recent records.
 
+## Mark shorts while livestreaming
+
+Once Keyboard Capture is recording, click **Start Short** to mark the beginning.
+A blinking red dot and a separate elapsed timer show that a short is in progress.
+The timer continues while you work in other apps.
+
+- **End Short** saves both boundaries if the timer is running. You can also
+  click it on its own after an unplanned short to save an end marker and choose
+  the beginning later in your video editor.
+- **Stop Timer Keep Start** stops the timer and saves just the beginning. Stopping
+  Keyboard Capture with an active short also saves its beginning.
+- **Discard Short** clears the timer and saves no short marker.
+
+Saved markers are numbered within each session and appear in the recent events
+list and the session log. Use their timestamps to find and title the clips
+later in your editing workflow.
+
 ## Build and run on Windows
 
 Copy this project folder to Windows and open it in VS Code or PowerShell.
@@ -76,10 +93,14 @@ the full commit hash.
    clipboard still current.
 4. Click Open Log Folder and check that the file grows while recording. Use
    **Record Sync Taps** again for the ending sequence before stopping video.
-   You can mark additional sequences during the same recording. Stop Keyboard
-   Capture and verify that the totals remain visible and further typing adds no
-   events. Total logged events should match the number of JSON Lines records,
-   including session markers and initial snapshots.
+   You can mark additional sequences during the same recording.
+5. Start a short, switch apps for a few seconds, and return to verify the short
+   timer kept running. Click **End Short** twice to save a bounded short followed
+   by a look-back. Try **Stop Timer Keep Start** and **Discard Short** on separate starts.
+   Start one more short and stop Keyboard Capture. Check that the log contains
+   four saved short markers and that the controls reset for the next session.
+   The session totals should remain visible, and further typing should add no
+   events. Total logged events should match the number of JSON Lines records.
 
 ## Log format
 
@@ -103,6 +124,13 @@ The writer flushes about four times per second and again on Stop.
   lines between the markers to match the taps against audio. The `sync_end`
   record reports the tap count and why the sequence ended. Empty sequences
   produce no markers.
+- `short_end` uses `elapsedUs` as the end of the short. `data.startElapsedUs`
+  is the beginning of a bounded short, or null for a look-back whose beginning
+  will be chosen later. `data.sequence` identifies the short within the session.
+- `short_start` stores a start-only marker. Its `elapsedUs` is the original
+  **Start Short** timestamp and `data.sequence` identifies the short. The app
+  writes the record when the start is saved, so its timestamp may precede
+  earlier lines in the file. A pending or discarded short has no saved record.
 - `window_initial` records the foreground window at Start. In version 2,
   `window_focus_change` records a different window coming to the foreground
   and `window_title_change` records a new title for the same foreground
