@@ -9,12 +9,6 @@ The keyboard hook runs on a dedicated thread so dashboard updates, clipboard
 reads, and log writes can proceed separately from receiving keystrokes. **Stop**
 ends the hook and saves its queued keystrokes before closing the session log.
 
-**Key delivery delay** shows the latest and peak time from a Windows keyboard
-event's timestamp to the recorder receiving it. The values update as keyboard
-events arrive and stay visible after Stop. The session log groups delays of
-100 ms or more, so you can review them after a livestream. Injected keys are
-excluded from this metric because they can carry a caller-provided timestamp.
-
 ## Mark shorts while livestreaming
 
 Once Keyboard Capture is recording, click **Start Short** to mark the beginning.
@@ -124,15 +118,12 @@ The writer flushes about four times per second and again on Stop.
 
 - `session_start` provides the format version and the computer's UTC time at
   the start of the recording (`data.utc`).
-- `key_down`, `key_repeat`, and `key_up` include the virtual key and scan
-  code. A release reports whether the recorder saw a matching down. Use the
-  down and up timestamps to derive hold duration.
-- `keyboard_delivery_delay` summarizes slow keyboard events processed together.
-  `data.delayedEvents` counts events at or above `data.thresholdMs`, and
-  `data.maxDelayMs` is the longest delay in that group. `elapsedUs` marks when
-  the recorder received that event. This measures delivery of events the
-  recorder received. It cannot measure events that never arrived or determine
-  the cause of a delay.
+- `key_down`, `key_repeat`, and `key_up` include the key name (`key`), Windows
+  virtual-key code (`vk`), hardware scan code (`scanCode`), and flags for
+  extended keys and software-injected input (`extended` and `injected`). On
+  a release, `matched` reports whether the recorder was tracking that key as
+  held. On presses and repeats, `matched` is null. Use the down and up
+  timestamps to derive hold duration.
 - `sync_start` marks the first Space press after using **Record Sync Taps**.
   `sync_end` is written when you click **Stop Sync Taps**, switch away from
   Keyboard Capture, or stop the recording. Both records carry a matching
@@ -153,9 +144,13 @@ The writer flushes about four times per second and again on Stop.
   window. All three include the window handle, full title, and available
   process details. Version 1 used `window_change` for both changes.
 - `clipboard_initial` and `clipboard_change` contain a clipboard sequence
-  number and the full plain text, or null when no text is present. A clipboard
-  read can be retried if Windows has it locked. Use timestamps to align
-  records. A retried snapshot can be appended after newer events.
+  number and the full plain text up to 65,536 UTF-16 code units. For larger
+  entries, `data.text` is null, `data.truncated` is true, `data.textLength`
+  gives the original length, and `data.textStart` and `data.textEnd` each keep
+  up to 8,192 code units. A null `data.text` without `data.truncated` indicates
+  no plain text. A clipboard read can be retried if Windows has it locked.
+  Use timestamps to align records, as a retried snapshot can appear after
+  newer events.
 - `session_end` reports the computer's UTC time at the end of the recording
   (`data.utc`), the number of keys still held, and whether a clipboard read
   was still pending.

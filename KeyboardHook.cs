@@ -7,7 +7,7 @@ namespace KeyboardCapture;
 
 internal sealed class KeyboardHook : IDisposable
 {
-    internal readonly record struct KeyEvent(long Time, uint ReceivedTick, Native.KeyboardData Key, bool OutsideRecorder);
+    internal readonly record struct KeyEvent(long Time, Native.KeyboardData Key, bool OutsideRecorder);
 
     private readonly nint recorderWindow;
     private readonly Native.KeyboardCallback callback;
@@ -122,10 +122,9 @@ internal sealed class KeyboardHook : IDisposable
                 if (capturing)
                 {
                     long timestamp = Stopwatch.GetTimestamp();
-                    uint receivedTick = Native.GetTickCount();
                     var key = Marshal.PtrToStructure<Native.KeyboardData>(data);
                     bool outsideRecorder = Native.GetForegroundWindow() != recorderWindow;
-                    pending.Enqueue(new(timestamp, receivedTick, key, outsideRecorder));
+                    pending.Enqueue(new(timestamp, key, outsideRecorder));
                 }
             }
         }

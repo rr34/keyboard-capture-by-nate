@@ -6,7 +6,7 @@
     <EnableWindowsTargeting>true</EnableWindowsTargeting>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <VersionPrefix>0.3.1</VersionPrefix>
+    <VersionPrefix>0.3.2</VersionPrefix>
     <PublishDir Condition="'$(PublishSingleFile)' == 'true' and '$(PublishDir)' == ''">$(MSBuildProjectDirectory)/publish/</PublishDir>
   </PropertyGroup>
 

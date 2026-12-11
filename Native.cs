@@ -62,9 +62,6 @@ internal static class Native
     [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW", CharSet = CharSet.Unicode)]
     internal static extern nint GetModuleHandle(string? name);
 
-    [DllImport("kernel32.dll")]
-    internal static extern uint GetTickCount();
-
     [DllImport("user32.dll")]
     internal static extern short GetAsyncKeyState(int key);
 

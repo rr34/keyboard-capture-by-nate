@@ -12,8 +12,8 @@ namespace KeyboardCapture;
 internal sealed class RecorderForm : Form
 {
     private const int RecentEventLimit = 150;
-    private const int SlowKeyDeliveryMs = 100;
-    private const string NoKeyDeliverySamples = "Key delivery delay\nNo samples";
+    private const int ClipboardTextLimit = 64 * 1024;
+    private const int ClipboardExcerptLength = 8 * 1024;
     private const string SyncButtonText = "Record Sync Taps";
     private const string SettingsKey = @"HKEY_CURRENT_USER\Software\KeyboardCapture";
     private const string LogFolderSetting = "LogFolder";
@@ -47,7 +47,6 @@ internal sealed class RecorderForm : Form
     private readonly Label focusTotal = CreateCounter();
     private readonly Label titleTotal = CreateCounter();
     private readonly Label eventTotal = CreateCounter();
-    private readonly Label keyDeliveryDelay = CreateCounter();
     private readonly ListBox recent = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 40 };
     private readonly Native.WindowCallback windowCallback;
@@ -64,7 +63,6 @@ internal sealed class RecorderForm : Form
     private long? clipboardPending;
     private long presses, releases, repeats, clipboardChanges, focusChanges, titleChanges;
     private long loggedEvents;
-    private int peakKeyDeliveryMs;
     private int syncSequence;
     private int? syncTapCount;
     private long? shortStarted;
@@ -95,10 +93,10 @@ internal sealed class RecorderForm : Form
 
         var totals = new TableLayoutPanel
         {
-            ColumnCount = 5, RowCount = 2, AutoSize = true, Dock = DockStyle.Fill
+            ColumnCount = 4, RowCount = 2, AutoSize = true, Dock = DockStyle.Fill
         };
         for (int column = 0; column < totals.ColumnCount; column++)
-            totals.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
+            totals.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
         totals.Controls.Add(pressTotal, 0, 0);
         totals.Controls.Add(releaseTotal, 1, 0);
         totals.Controls.Add(repeatTotal, 2, 0);
@@ -107,9 +105,6 @@ internal sealed class RecorderForm : Form
         totals.Controls.Add(focusTotal, 1, 1);
         totals.Controls.Add(titleTotal, 2, 1);
         totals.Controls.Add(eventTotal, 3, 1);
-        totals.Controls.Add(keyDeliveryDelay, 4, 0);
-        totals.SetRowSpan(keyDeliveryDelay, 2);
-        keyDeliveryDelay.Text = NoKeyDeliverySamples;
 
         var layout = new TableLayoutPanel
         {
@@ -248,8 +243,6 @@ internal sealed class RecorderForm : Form
         heldKeys.Clear();
         presses = releases = repeats = clipboardChanges = focusChanges = titleChanges = 0;
         loggedEvents = 0;
-        peakKeyDeliveryMs = 0;
-        keyDeliveryDelay.Text = NoKeyDeliverySamples;
         syncSequence = 0;
         shortSequence = 0;
         lastWindow = null;
@@ -364,10 +357,6 @@ internal sealed class RecorderForm : Form
     {
         if (keyboardCapture is not { } hook) return;
         long through = boundary ?? hook.GetBoundary();
-        int? latestDelayMs = null;
-        int delayedEvents = 0;
-        int maxDelayMs = 0;
-        long slowestReceived = 0;
         while (hook.TryReadThrough(through, out var entry))
         {
             if (entry.OutsideRecorder && syncTapCount is not null) FinishSync(entry.Time, "focus_lost");
@@ -375,22 +364,6 @@ internal sealed class RecorderForm : Form
             var key = entry.Key;
             bool extended = (key.Flags & 1) != 0;
             bool injected = (key.Flags & 0x10) != 0;
-            if (!injected)
-            {
-                // Both Windows timestamps are 32-bit uptime values that can wrap.
-                int delayMs = Math.Max(0, unchecked((int)(entry.ReceivedTick - key.Time)));
-                latestDelayMs = delayMs;
-                peakKeyDeliveryMs = Math.Max(peakKeyDeliveryMs, delayMs);
-                if (delayMs >= SlowKeyDeliveryMs)
-                {
-                    delayedEvents++;
-                    if (delayMs > maxDelayMs)
-                    {
-                        maxDelayMs = delayMs;
-                        slowestReceived = entry.Time;
-                    }
-                }
-            }
             var id = (key.VirtualKey, key.ScanCode, extended);
             string kind;
             string action;
@@ -427,12 +400,6 @@ internal sealed class RecorderForm : Form
                 key = name, vk = key.VirtualKey, scanCode = key.ScanCode, extended, injected, matched
             });
         }
-
-        if (latestDelayMs is { } latest)
-            keyDeliveryDelay.Text = $"Key delivery delay\nLatest {latest} ms\nPeak {peakKeyDeliveryMs} ms";
-        if (delayedEvents > 0)
-            Record(slowestReceived, "keyboard_delivery_delay", $"Key delivery delayed ({maxDelayMs} ms peak)",
-                new { delayedEvents, maxDelayMs, thresholdMs = SlowKeyDeliveryMs });
     }
 
     private void OnWindowChanged(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)
@@ -544,10 +511,34 @@ internal sealed class RecorderForm : Form
         clipboardPending = null;
         clipboardSequence = sequence;
         if (!initial) clipboardChanges++;
+        RecordClipboard(timestamp, initial, sequence, text);
+    }
+
+    private void RecordClipboard(long timestamp, bool initial, uint sequence, string? text)
+    {
+        string type = initial ? "clipboard_initial" : "clipboard_change";
         string label = initial ? "Initial clipboard" : "Clipboard changed";
-        Record(timestamp, initial ? "clipboard_initial" : "clipboard_change",
-            text is null ? $"{label} · no text" : $"{label} · {text.Length} characters",
-            new { sequence, text });
+        if (text is null || text.Length <= ClipboardTextLimit)
+        {
+            Record(timestamp, type, text is null ? $"{label} · no text" : $"{label} · {text.Length} characters",
+                new { sequence, text });
+            return;
+        }
+
+        int startLength = ClipboardExcerptLength;
+        int endOffset = text.Length - ClipboardExcerptLength;
+        // Keep surrogate pairs intact at both excerpt boundaries.
+        if (char.IsSurrogatePair(text, startLength - 1)) startLength--;
+        if (char.IsSurrogatePair(text, endOffset - 1)) endOffset++;
+        Record(timestamp, type, $"{label} · {text.Length} characters (truncated)", new
+        {
+            sequence,
+            text = (string?)null,
+            truncated = true,
+            textLength = text.Length,
+            textStart = text[..startLength],
+            textEnd = text[endOffset..]
+        });
     }
 
     private long ElapsedMicroseconds(long timestamp) => Stopwatch.GetElapsedTime(zero, timestamp).Ticks / 10;
