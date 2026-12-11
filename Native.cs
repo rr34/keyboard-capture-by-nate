@@ -9,6 +9,9 @@ internal static class Native
     internal const int ClipboardUpdate = 0x031D;
     internal const uint Foreground = 0x0003;
     internal const uint NameChange = 0x800C;
+    internal const uint AllInput = 0x1CFF;
+    internal const uint InputAvailable = 0x0004;
+    internal const uint RemoveMessage = 0x0001;
 
     internal delegate nint KeyboardCallback(int code, nint message, nint data);
     internal delegate void WindowCallback(nint hook, uint kind, nint window,
@@ -24,6 +27,29 @@ internal static class Native
         internal nuint ExtraInfo;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct ThreadMessage
+    {
+        internal nint Window;
+        internal uint Id;
+        internal nuint WParam;
+        internal nint LParam;
+        internal uint Time;
+        internal int X;
+        internal int Y;
+        internal uint Private;
+    }
+
+    [DllImport("user32.dll", SetLastError = true)]
+    internal static extern uint MsgWaitForMultipleObjectsEx(uint count, in nint handles, uint milliseconds,
+        uint wakeMask, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "PeekMessageW")]
+    internal static extern bool PeekMessage(out ThreadMessage message, nint window, uint min, uint max, uint flags);
+
+    [DllImport("user32.dll", EntryPoint = "DispatchMessageW")]
+    internal static extern nint DispatchMessage(in ThreadMessage message);
+
     [DllImport("user32.dll", EntryPoint = "SetWindowsHookExW", SetLastError = true)]
     internal static extern nint SetWindowsHookEx(int id, KeyboardCallback callback, nint module, uint thread);
 
@@ -35,6 +61,9 @@ internal static class Native
 
     [DllImport("kernel32.dll", EntryPoint = "GetModuleHandleW", CharSet = CharSet.Unicode)]
     internal static extern nint GetModuleHandle(string? name);
+
+    [DllImport("kernel32.dll")]
+    internal static extern uint GetTickCount();
 
     [DllImport("user32.dll")]
     internal static extern short GetAsyncKeyState(int key);

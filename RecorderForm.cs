@@ -12,6 +12,8 @@ namespace KeyboardCapture;
 internal sealed class RecorderForm : Form
 {
     private const int RecentEventLimit = 150;
+    private const int SlowKeyDeliveryMs = 100;
+    private const string NoKeyDeliverySamples = "Key delivery delay\nNo samples";
     private const string SyncButtonText = "Record Sync Taps";
     private const string SettingsKey = @"HKEY_CURRENT_USER\Software\KeyboardCapture";
     private const string LogFolderSetting = "LogFolder";
@@ -45,14 +47,14 @@ internal sealed class RecorderForm : Form
     private readonly Label focusTotal = CreateCounter();
     private readonly Label titleTotal = CreateCounter();
     private readonly Label eventTotal = CreateCounter();
+    private readonly Label keyDeliveryDelay = CreateCounter();
     private readonly ListBox recent = new() { Dock = DockStyle.Fill, IntegralHeight = false };
     private readonly System.Windows.Forms.Timer timer = new() { Interval = 40 };
-    private readonly Native.KeyboardCallback keyboardCallback;
     private readonly Native.WindowCallback windowCallback;
-    private readonly Queue<(long Time, Native.KeyboardData Key, bool OutsideSyncWindow)> pendingKeys = new();
     private readonly HashSet<(uint VirtualKey, uint ScanCode, bool Extended)> heldKeys = new();
 
-    private nint keyboardHook, foregroundHook, titleHook;
+    private KeyboardHook? keyboardCapture;
+    private nint foregroundHook, titleHook;
     private bool clipboardListening;
     private string logFolder = LoadLogFolder();
     private StreamWriter? log;
@@ -62,6 +64,7 @@ internal sealed class RecorderForm : Form
     private long? clipboardPending;
     private long presses, releases, repeats, clipboardChanges, focusChanges, titleChanges;
     private long loggedEvents;
+    private int peakKeyDeliveryMs;
     private int syncSequence;
     private int? syncTapCount;
     private long? shortStarted;
@@ -92,10 +95,10 @@ internal sealed class RecorderForm : Form
 
         var totals = new TableLayoutPanel
         {
-            ColumnCount = 4, RowCount = 2, AutoSize = true, Dock = DockStyle.Fill
+            ColumnCount = 5, RowCount = 2, AutoSize = true, Dock = DockStyle.Fill
         };
         for (int column = 0; column < totals.ColumnCount; column++)
-            totals.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 25));
+            totals.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 20));
         totals.Controls.Add(pressTotal, 0, 0);
         totals.Controls.Add(releaseTotal, 1, 0);
         totals.Controls.Add(repeatTotal, 2, 0);
@@ -104,6 +107,9 @@ internal sealed class RecorderForm : Form
         totals.Controls.Add(focusTotal, 1, 1);
         totals.Controls.Add(titleTotal, 2, 1);
         totals.Controls.Add(eventTotal, 3, 1);
+        totals.Controls.Add(keyDeliveryDelay, 4, 0);
+        totals.SetRowSpan(keyDeliveryDelay, 2);
+        keyDeliveryDelay.Text = NoKeyDeliverySamples;
 
         var layout = new TableLayoutPanel
         {
@@ -122,7 +128,6 @@ internal sealed class RecorderForm : Form
         layout.Controls.Add(recent, 0, 8);
         Controls.Add(layout);
 
-        keyboardCallback = OnKeyboard;
         windowCallback = OnWindowChanged;
         start.Click += (_, _) => Guard(Arm);
         stop.Click += (_, _) => Guard(() => Finish("Stopped"));
@@ -181,9 +186,7 @@ internal sealed class RecorderForm : Form
 
     private void Arm()
     {
-        keyboardHook = Native.SetWindowsHookEx(Native.LowLevelKeyboard, keyboardCallback,
-            Native.GetModuleHandle(null), 0);
-        if (keyboardHook == 0) throw new Win32Exception();
+        keyboardCapture = new KeyboardHook(Handle);
 
         countdown = Stopwatch.GetTimestamp();
         testInput.Focus();
@@ -196,6 +199,11 @@ internal sealed class RecorderForm : Form
 
     private void Tick()
     {
+        if (keyboardCapture?.HasFailed == true)
+        {
+            Finish("Stopped");
+            return;
+        }
         long now = Stopwatch.GetTimestamp();
         if (log is null)
         {
@@ -237,15 +245,16 @@ internal sealed class RecorderForm : Form
         var writer = new StreamWriter(new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read));
 
         recent.Items.Clear();
-        pendingKeys.Clear();
         heldKeys.Clear();
         presses = releases = repeats = clipboardChanges = focusChanges = titleChanges = 0;
         loggedEvents = 0;
+        peakKeyDeliveryMs = 0;
+        keyDeliveryDelay.Text = NoKeyDeliverySamples;
         syncSequence = 0;
         shortSequence = 0;
         lastWindow = null;
         clipboardSequence = null;
-        zero = lastFlush = Stopwatch.GetTimestamp();
+        zero = lastFlush = keyboardCapture!.StartCapture();
         DateTimeOffset utc = DateTimeOffset.UtcNow;
         log = writer;
         Record(zero, "session_start", "Recording started", new { version = 2, utc });
@@ -270,8 +279,8 @@ internal sealed class RecorderForm : Form
 
     private void EndShort()
     {
-        long ended = Stopwatch.GetTimestamp();
-        DrainKeys();
+        long ended = keyboardCapture!.GetBoundary();
+        DrainKeys(ended);
         int sequence = ++shortSequence;
         long? startElapsedUs = shortStarted is { } started ? ElapsedMicroseconds(started) : null;
         string label = startElapsedUs is null ? $"Short {sequence} look-back saved" : $"Short {sequence} saved";
@@ -315,10 +324,12 @@ internal sealed class RecorderForm : Form
 
     private void ToggleSync()
     {
-        DrainKeys();
-        if (syncTapCount is not null)
+        long boundary = keyboardCapture!.GetBoundary();
+        bool wasSyncing = syncTapCount is not null;
+        DrainKeys(boundary);
+        if (wasSyncing)
         {
-            FinishSync(Stopwatch.GetTimestamp(), "button");
+            FinishSync(boundary, "button");
             return;
         }
 
@@ -349,27 +360,37 @@ internal sealed class RecorderForm : Form
         recordSync.UseVisualStyleBackColor = !active;
     }
 
-    private nint OnKeyboard(int code, nint message, nint data)
+    private void DrainKeys(long? boundary = null)
     {
-        if (code == 0 && log is not null && message.ToInt32() is 0x100 or 0x101 or 0x104 or 0x105)
+        if (keyboardCapture is not { } hook) return;
+        long through = boundary ?? hook.GetBoundary();
+        int? latestDelayMs = null;
+        int delayedEvents = 0;
+        int maxDelayMs = 0;
+        long slowestReceived = 0;
+        while (hook.TryReadThrough(through, out var entry))
         {
-            long timestamp = Stopwatch.GetTimestamp();
-            var key = Marshal.PtrToStructure<Native.KeyboardData>(data);
-            bool outsideSyncWindow = syncTapCount is not null && Native.GetForegroundWindow() != Handle;
-            pendingKeys.Enqueue((timestamp, key, outsideSyncWindow));
-        }
-        return Native.CallNextHookEx(keyboardHook, code, message, data);
-    }
-
-    private void DrainKeys()
-    {
-        while (pendingKeys.TryDequeue(out var entry))
-        {
-            if (entry.OutsideSyncWindow) FinishSync(entry.Time, "focus_lost");
+            if (entry.OutsideRecorder && syncTapCount is not null) FinishSync(entry.Time, "focus_lost");
 
             var key = entry.Key;
             bool extended = (key.Flags & 1) != 0;
             bool injected = (key.Flags & 0x10) != 0;
+            if (!injected)
+            {
+                // Both Windows timestamps are 32-bit uptime values that can wrap.
+                int delayMs = Math.Max(0, unchecked((int)(entry.ReceivedTick - key.Time)));
+                latestDelayMs = delayMs;
+                peakKeyDeliveryMs = Math.Max(peakKeyDeliveryMs, delayMs);
+                if (delayMs >= SlowKeyDeliveryMs)
+                {
+                    delayedEvents++;
+                    if (delayMs > maxDelayMs)
+                    {
+                        maxDelayMs = delayMs;
+                        slowestReceived = entry.Time;
+                    }
+                }
+            }
             var id = (key.VirtualKey, key.ScanCode, extended);
             string kind;
             string action;
@@ -406,6 +427,12 @@ internal sealed class RecorderForm : Form
                 key = name, vk = key.VirtualKey, scanCode = key.ScanCode, extended, injected, matched
             });
         }
+
+        if (latestDelayMs is { } latest)
+            keyDeliveryDelay.Text = $"Key delivery delay\nLatest {latest} ms\nPeak {peakKeyDeliveryMs} ms";
+        if (delayedEvents > 0)
+            Record(slowestReceived, "keyboard_delivery_delay", $"Key delivery delayed ({maxDelayMs} ms peak)",
+                new { delayedEvents, maxDelayMs, thresholdMs = SlowKeyDeliveryMs });
     }
 
     private void OnWindowChanged(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)
@@ -565,11 +592,13 @@ internal sealed class RecorderForm : Form
 
     private void Finish(string label)
     {
+        timer.Stop();
         try
         {
+            keyboardCapture?.Stop();
             if (log is not null)
             {
-                DrainKeys();
+                DrainKeys(long.MaxValue);
                 if (clipboardPending is not null) CaptureClipboard();
                 long stopped = Stopwatch.GetTimestamp();
                 DateTimeOffset utc = DateTimeOffset.UtcNow;
@@ -579,6 +608,7 @@ internal sealed class RecorderForm : Form
                     new { utc, keysDown = heldKeys.Count, clipboardPending = clipboardPending is not null });
                 UpdateTotals();
             }
+            keyboardCapture?.ThrowIfFailed();
             status.Text = label;
         }
         finally { ReleaseResources(); }
@@ -587,14 +617,14 @@ internal sealed class RecorderForm : Form
     private void ReleaseResources()
     {
         timer.Stop();
-        if (keyboardHook != 0) Native.UnhookWindowsHookEx(keyboardHook);
+        keyboardCapture?.Dispose();
+        keyboardCapture = null;
         if (foregroundHook != 0) Native.UnhookWinEvent(foregroundHook);
         if (titleHook != 0) Native.UnhookWinEvent(titleHook);
         if (clipboardListening) Native.RemoveClipboardFormatListener(Handle);
-        keyboardHook = foregroundHook = titleHook = 0;
+        foregroundHook = titleHook = 0;
         clipboardListening = false;
         clipboardPending = null;
-        pendingKeys.Clear();
         syncReminder.Text = "";
         syncTapCount = null;
         UpdateSyncButton();
@@ -630,8 +660,9 @@ internal sealed class RecorderForm : Form
         {
             Guard(() =>
             {
-                DrainKeys();
-                FinishSync(Stopwatch.GetTimestamp(), "focus_lost");
+                long boundary = keyboardCapture!.GetBoundary();
+                DrainKeys(boundary);
+                FinishSync(boundary, "focus_lost");
             });
         }
     }
